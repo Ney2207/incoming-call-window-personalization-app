@@ -10,6 +10,7 @@
 -keep class com.customcall.feature.interceptor.voip.CallNotificationListenerService { *; }
 -keep class com.customcall.feature.interceptor.cellular.CustomCallScreeningService { *; }
 -keep class com.customcall.feature.interceptor.cellular.CustomInCallService { *; }
+-keep class com.customcall.feature.interceptor.cellular.GsmCallStateReceiver { *; }
 -keep class com.customcall.feature.interceptor.ui.IncomingCallActivity { *; }
 
 -keep public class * extends android.app.Activity

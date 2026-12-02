@@ -9,14 +9,18 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import com.customcall.feature.interceptor.coordinator.IncomingCallCoordinator
+import org.koin.android.ext.android.inject
 
 class MainActivity : ComponentActivity() {
+
+    private val incomingCallCoordinator: IncomingCallCoordinator by inject()
 
     private val runtimePermissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { _ ->
-        // Special system permissions (Overlay, Notification Listener, Full-Screen Intent,
-        // Battery Optimization) are managed interactively via PermissionWizardRoute.
+        // Re-evaluate GSM listener registration as soon as runtime permissions are granted
+        incomingCallCoordinator.start()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -28,6 +32,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             App()
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Re-trigger coordinator startup when returning from the Permission Wizard
+        incomingCallCoordinator.start()
     }
 
     private fun requestMissingRuntimePermissions() {

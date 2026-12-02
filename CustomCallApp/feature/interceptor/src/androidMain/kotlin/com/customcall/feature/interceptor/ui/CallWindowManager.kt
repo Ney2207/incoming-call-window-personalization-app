@@ -38,7 +38,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Manages a full-screen `TYPE_APPLICATION_OVERLAY` window hosting [IncomingCallScreen]
- * above heads-up notifications when an incoming call arrives while the device is unlocked.
+ * above heads-up notifications and lock-screen VoIP interfaces when an incoming call arrives.
  *
  * Supplies a dedicated [LifecycleOwner], [ViewModelStoreOwner], and [SavedStateRegistryOwner]
  * to the root [ComposeView] and tears down all view/lifecycle resources deterministically upon
@@ -135,13 +135,16 @@ class CallWindowManager(
             }
         }
 
+        @Suppress("DEPRECATION")
         val layoutParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START

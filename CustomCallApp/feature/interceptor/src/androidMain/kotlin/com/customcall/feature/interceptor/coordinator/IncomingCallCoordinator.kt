@@ -7,10 +7,12 @@ import com.customcall.core.model.CallState
 import com.customcall.core.model.IncomingCallEvent
 import com.customcall.core.model.contract.CallEventDispatcher
 import com.customcall.core.model.contract.CallRepository
+import com.customcall.feature.interceptor.audio.CallRingtoneSilencer
 import com.customcall.feature.interceptor.cellular.CellularCallStateMonitor
 import com.customcall.feature.interceptor.session.CallSessionRegistry
 import com.customcall.feature.interceptor.ui.CallNotificationHelper
 import com.customcall.feature.interceptor.ui.CallWindowManager
+import com.customcall.feature.interceptor.ui.IncomingCallActivity
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -20,13 +22,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
-/**
- * Central Android call-presentation orchestrator bridging [CallEventDispatcher],
- * [CallRepository] theme resolution, and lock-screen vs. overlay window presentation.
- *
- * Call [start] once from `Application.onCreate()` in `:composeApp` (Block 7) so incoming
- * VoIP and GSM events are intercepted immediately upon process startup.
- */
 class IncomingCallCoordinator(
     private val context: Context,
     private val sessionRegistry: CallSessionRegistry,
@@ -36,6 +31,7 @@ class IncomingCallCoordinator(
     private val windowManager: CallWindowManager,
     private val cellularCallStateMonitor: CellularCallStateMonitor,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val ringtoneSilencer: CallRingtoneSilencer = CallRingtoneSilencer(context),
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
@@ -53,10 +49,6 @@ class IncomingCallCoordinator(
         context.getSystemService(Context.POWER_SERVICE) as? PowerManager
     }
 
-    /**
-     * Starts observing incoming call events and registers the GSM [CellularCallStateMonitor].
-     * Idempotent and safe to invoke multiple times.
-     */
     fun start() {
         cellularCallStateMonitor.start()
         if (!isStarted.compareAndSet(false, true)) return
@@ -77,9 +69,6 @@ class IncomingCallCoordinator(
         }
     }
 
-    /**
-     * Stops event observation, unregisters GSM listeners, and dismisses any active call UI.
-     */
     fun stop() {
         if (!isStarted.compareAndSet(true, false)) return
         observationJob?.cancel()
@@ -94,20 +83,27 @@ class IncomingCallCoordinator(
         if (presentedCallId == event.callId) return
         presentedCallId = event.callId
 
-        // 1. Resolve contact-specific or global theme (< 5 ms) and cache in CallSessionRegistry
-        // before launching the Activity or Overlay so the first frame renders in < 200 ms.
         val resolvedTheme = callRepository.resolveThemeForCall(event)
         sessionRegistry.attachResolvedTheme(event.callId, resolvedTheme)
 
-        // 2. Route to lock-screen FullScreenIntent or unlocked WindowManager overlay
+        // Mute system/VoIP ringtone if this theme plays its own video audio
+        if (!resolvedTheme.isMuted) {
+            ringtoneSilencer.silenceSystemRingtone()
+        } else {
+            ringtoneSilencer.restoreSystemRingtone()
+        }
+
         val isDeviceLockedOrAsleep = isScreenLockedOrOff()
         if (isDeviceLockedOrAsleep) {
-            if (notificationHelper.canUseFullScreenIntent()) {
-                notificationHelper.showIncomingCallNotification(event)
-            } else if (windowManager.canDrawOverlays()) {
+            wakeScreenBriefly()
+            if (windowManager.canDrawOverlays()) {
+                // TYPE_APPLICATION_OVERLAY with FLAG_SHOW_WHEN_LOCKED stays above VoIP lock-screen UIs
                 windowManager.show()
             } else {
                 notificationHelper.showIncomingCallNotification(event)
+                runCatching {
+                    context.startActivity(IncomingCallActivity.createIntent(context, event.callId))
+                }
             }
         } else {
             if (windowManager.canDrawOverlays()) {
@@ -120,6 +116,7 @@ class IncomingCallCoordinator(
 
     private suspend fun onCallDismissed() {
         presentedCallId = null
+        ringtoneSilencer.restoreSystemRingtone()
         notificationHelper.cancelNotification()
         windowManager.dismiss()
     }
@@ -128,5 +125,18 @@ class IncomingCallCoordinator(
         val isLocked = keyguardManager?.isKeyguardLocked ?: false
         val isScreenOn = powerManager?.isInteractive ?: true
         return isLocked || !isScreenOn
+    }
+
+    @Suppress("DEPRECATION")
+    private fun wakeScreenBriefly() {
+        val pm = powerManager ?: return
+        if (pm.isInteractive) return
+        runCatching {
+            val wakeLock = pm.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "customcall:incoming_call_wake",
+            )
+            wakeLock.acquire(3_000L)
+        }
     }
 }
