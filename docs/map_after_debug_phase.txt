@@ -1,0 +1,124 @@
+CustomCallApp/
+├── build.gradle.kts                                         # Root Gradle plugin & multiplatform setup
+├── settings.gradle.kts                                      # Module includes (:composeApp, :core:*, :feature:*)
+├── gradle.properties                                        # JVM/Kotlin daemon memory caps (3 GB / 2 GB) & max 6 workers
+├── DEBUG_HANDOFF.md                                         # Block 8 debug resume & device verification checklist
+├── gradle/
+│   └── libs.versions.toml                                   # Centralized dependency & SDK version catalog
+│
+├── composeApp/                                              # [Block 7 & 8] App Entry, Root Koin DI, Navigation & Release Config
+│   ├── build.gradle.kts                                     # Application ID (com.customcall.app), R8 minify/shrink, signingConfig
+│   ├── proguard-rules.pro                                   # Release R8 keep rules (services, receiver, @Serializable, Room, Koin)
+│   ├── HANDOFF_FOR_DEBUGGING.md                             # Initial Block 7 -> Block 8 release handoff notes
+│   └── src/
+│       ├── androidMain/
+│       │   ├── AndroidManifest.xml                          # Runtime permissions, MainActivity & merged manifest entry
+│       │   └── kotlin/com/customcall/
+│       │       ├── CustomCallApplication.kt                 # Koin initialization & IncomingCallCoordinator.start()
+│       │       └── MainActivity.kt                          # Runtime permission launcher & onResume() coordinator re-sync
+│       └── commonMain/
+│           └── kotlin/com/customcall/
+│               ├── App.kt                                   # Root Compose UI & Material 3 theme host
+│               ├── navigation/                              # @Serializable type-safe navigation routes
+│               └── ui/dashboard/
+│                   ├── HomeDashboardScreen.kt               # Main dashboard (permission banner, active theme, source toggles)
+│                   └── HomeDashboardViewModel.kt            # Dashboard state & CallSource toggle persistence
+│
+├── core/
+│   ├── model/                                               # [Block 1] Frozen Domain Models, Enums & Boundary Contracts
+│   │   ├── build.gradle.kts
+│   │   └── src/
+│   │       ├── commonMain/kotlin/com/customcall/core/model/
+│   │       │   ├── CallModels.kt                            # CallSource, CallState, ButtonStyleType, IncomingCallEvent, CallThemeConfig, ContactRule, AppSettings
+│   │       │   ├── contract/                                # CallRepository, VideoAssetProcessor, CallEventDispatcher, CallActionExecutor
+│   │       │   └── util/
+│   │       │       └── IdentifierNormalizer.kt              # Phone number & VoIP handle normalization helpers
+│   │       └── commonTest/kotlin/com/customcall/core/model/
+│   │           ├── CallModels.kt
+│   │           ├── ModelSerializationTest.kt
+│   │           └── contract/
+│   │               └── ContractVerificationTest.kt
+│   │
+│   ├── database/                                            # [Block 2] Room Multiplatform Persistence & <5ms Rule Resolver
+│   │   ├── build.gradle.kts
+│   │   └── src/
+│   │       ├── commonMain/kotlin/com/customcall/core/database/
+│   │       │   ├── AppDatabase.kt                           # Room database definition (themes, contact_rules, app_settings)
+│   │       │   ├── dao/                                     # ThemeDao, ContactRuleDao, AppSettingsDao
+│   │       │   ├── entity/
+│   │       │   │   └── ThemeEntity.kt                       # Room entities & domain mappers
+│   │       │   └── resolver/
+│   │       │       └── DefaultThemeProvider.kt              # Built-in fallback theme & contact-rule resolution engine
+│   │       └── commonTest/kotlin/com/customcall/core/database/
+│   │           ├── CallRepositoryTest.kt
+│   │           └── ThemeRuleResolverTest.kt
+│   │
+│   └── media/                                               # [Block 3] Hardware Video Engine & Media3 Asset Transcoder
+│       ├── build.gradle.kts
+│       └── src/
+│           ├── commonMain/kotlin/com/customcall/core/media/ # expect VideoBackgroundPlayer & VideoAssetProcessor contracts
+│           ├── androidMain/kotlin/com/customcall/core/media/# ExoPlayer (REPEAT_MODE_ONE + SurfaceView) & Media3 Transformer (filesDir/themes/)
+│           └── iosMain/kotlin/com/customcall/core/media/    # iOS actual stub/bridge (AVQueuePlayer + AVPlayerLooper ready)
+│
+└── feature/
+    ├── call-screen/                                         # [Block 4] Full-Screen Edge-to-Edge Incoming Call UI
+    │   ├── build.gradle.kts
+    │   └── src/
+    │       ├── commonMain/kotlin/com/customcall/feature/callscreen/
+    │       │   └── IncomingCallScreen.kt                    # 4-layer call UI (video, scrim, caller badge, Classic/Swipe/Minimal controls)
+    │       └── androidDebug/kotlin/com/customcall/feature/callscreen/preview/
+    │           └── IncomingCallScreenPreviews.kt            # Compose @Preview suite across call sources & button styles
+    │
+    ├── customizer/                                          # [Block 5] Theme Studio, Contact Rules & OEM Permission Wizard
+    │   ├── build.gradle.kts
+    │   └── src/
+    │       ├── commonMain/kotlin/com/customcall/feature/customizer/
+    │       │   ├── contacts/
+    │       │   │   └── ContactRulesScreen.kt                # Contact picker & per-caller theme binding UI
+    │       │   ├── presentation/
+    │       │   │   ├── CustomizerUiState.kt                 # Draft theme state, accent color palette & ID generators
+    │       │   │   └── ThemeStudioViewModel.kt              # Video trim/mute/gradient/accent editing & save orchestration
+    │       │   └── ui/
+    │       │       ├── studio/
+    │       │       │   ├── ThemeStudioScreen.kt             # Live interactive IncomingCallScreen preview + editor host
+    │       │       │   └── ThemeControlsPanel.kt            # Accent swatches, button style selector & audio/scrim sliders
+    │       │       └── permissions/                         # OEM Permission & Survival Diagnostic Wizard (HyperOS/OneUI/Android 14+)
+    │       ├── androidDebug/kotlin/com/customcall/feature/customizer/preview/
+    │       │   └── CustomizerPreviews.kt
+    │       └── commonTest/kotlin/com/customcall/feature/customizer/
+    │           ├── ContactRulesViewModelTest.kt
+    │           └── CustomizerTestFakes.kt
+    │
+    └── interceptor/                                         # [Block 6 & 8] Native Android Call Interception, Windows & Audio Control
+        ├── build.gradle.kts
+        └── src/
+            ├── androidMain/
+            │   ├── AndroidManifest.xml                      # IncomingCallActivity, NotificationListener, CallScreening, InCallService & GsmCallStateReceiver
+            │   └── kotlin/com/customcall/feature/interceptor/
+            │       ├── action/
+            │       │   └── PlatformCallActionExecutor.android.kt # Executes VoIP PendingIntents & Telecom answer/reject actions
+            │       ├── audio/
+            │       │   └── CallRingtoneSilencer.kt          # [Block 8] Mutes STREAM_RING/NOTIFICATION when theme video audio is enabled
+            │       ├── cellular/
+            │       │   ├── CellularCallStateMonitor.kt      # TelephonyCallback (API 31+) & PhoneStateListener (API 26-30) state monitor
+            │       │   ├── CustomCallScreeningService.kt    # Non-dialer GSM incoming call detector (API 29+)
+            │       │   ├── CustomInCallService.kt           # Optional full ROLE_DIALER Telecom call controller
+            │       │   └── GsmCallStateReceiver.kt          # [Block 8] Manifest PHONE_STATE receiver waking process on GSM calls
+            │       ├── coordinator/
+            │       │   └── IncomingCallCoordinator.kt       # Central orchestrator: theme lookup, audio muting, lock-screen vs. overlay routing
+            │       ├── di/
+            │       │   └── InterceptorModule.android.kt     # Koin bindings for interceptor services, coordinator & window manager
+            │       ├── session/
+            │       │   └── CallSessionRegistry.kt           # Thread-safe in-memory store for active call state, theme & PendingIntents
+            │       ├── ui/
+            │       │   ├── CallNotificationHelper.kt        # High-priority CATEGORY_CALL notification & FullScreenIntent builder
+            │       │   ├── CallWindowManager.kt             # TYPE_APPLICATION_OVERLAY Compose host (with lock-screen flags)
+            │       │   └── IncomingCallActivity.kt          # Lock-screen fallback ComponentActivity (showWhenLocked + turnScreenOn)
+            │       └── voip/
+            │           ├── CallNotificationListenerService.kt # Listens for WhatsApp, WhatsApp Business & Telegram call notifications
+            │           └── VoipNotificationParser.kt        # Extracts caller metadata, avatar & Answer/Decline PendingIntents
+            └── androidUnitTest/kotlin/com/customcall/feature/interceptor/
+                ├── coordinator/
+                │   └── IncomingCallCoordinatorTest.kt
+                └── session/
+                    └── CallSessionRegistryTest.kt

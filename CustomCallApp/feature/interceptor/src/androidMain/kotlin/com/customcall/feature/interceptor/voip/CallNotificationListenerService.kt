@@ -2,6 +2,7 @@ package com.customcall.feature.interceptor.voip
 
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.util.Log
 import com.customcall.core.model.AppSettings
 import com.customcall.core.model.CallState
 import com.customcall.core.model.contract.CallEventDispatcher
@@ -13,17 +14,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 
-/**
- * Android [NotificationListenerService] intercepting incoming VoIP call notifications
- * from WhatsApp, WhatsApp Business, Telegram, and user-configured packages in [AppSettings].
- *
- * Caches captured Answer/Decline [android.app.PendingIntent] actions inside [CallSessionRegistry]
- * and emits lifecycle transitions to [CallEventDispatcher].
- */
 class CallNotificationListenerService : NotificationListenerService(), KoinComponent {
 
     private val sessionRegistry: CallSessionRegistry by inject()
@@ -35,7 +30,7 @@ class CallNotificationListenerService : NotificationListenerService(), KoinCompo
     private var settingsJob: Job? = null
 
     @Volatile
-    private var cachedSettings: AppSettings = AppSettings()
+    private var cachedSettings: AppSettings? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -64,20 +59,24 @@ class CallNotificationListenerService : NotificationListenerService(), KoinCompo
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val statusBarNotification = sbn ?: return
-        val settings = cachedSettings
-
-        val source = notificationParser.resolveCallSource(
-            packageName = statusBarNotification.packageName,
-            customVoipPackages = settings.customVoipPackages,
-        ) ?: return
-
-        if (source !in settings.enabledSources) {
-            return
-        }
-
-        val parsed = notificationParser.parse(statusBarNotification, source) ?: return
 
         serviceScope.launch {
+            val settings = cachedSettings
+                ?: runCatching { callRepository.observeAppSettings().first() }.getOrDefault(AppSettings())
+                    .also { cachedSettings = it }
+
+            val source = notificationParser.resolveCallSource(
+                packageName = statusBarNotification.packageName,
+                customVoipPackages = settings.customVoipPackages,
+            ) ?: return@launch
+
+            if (source !in settings.enabledSources) {
+                Log.d(TAG, "Ignored $source because it is disabled in settings")
+                return@launch
+            }
+
+            val parsed = notificationParser.parse(statusBarNotification, source) ?: return@launch
+
             val isNewSession = sessionRegistry.registerOrUpdateIncomingCall(
                 event = parsed.event,
                 nativeHandle = parsed.nativeHandle,
@@ -102,5 +101,9 @@ class CallNotificationListenerService : NotificationListenerService(), KoinCompo
     override fun onDestroy() {
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    companion object {
+        private const val TAG = "CustomCallVoIP"
     }
 }

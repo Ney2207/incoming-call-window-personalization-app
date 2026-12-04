@@ -4,28 +4,27 @@
 
 # ------------------------------------------------------------------------------
 # 1. Android Entry Points & System-Bound Call Interception Components
-#    Retained so Android Telecom, NotificationManager, and FullScreenIntent
-#    system reflection remain intact under release minification.
 # ------------------------------------------------------------------------------
 -keep class com.customcall.CustomCallApplication { *; }
 -keep class com.customcall.MainActivity { *; }
 -keep class com.customcall.feature.interceptor.voip.CallNotificationListenerService { *; }
--keep class com.customcall.feature.interceptor.gsm.CustomCallScreeningService { *; }
--keep class com.customcall.feature.interceptor.gsm.CustomInCallService { *; }
+-keep class com.customcall.feature.interceptor.cellular.CustomCallScreeningService { *; }
+-keep class com.customcall.feature.interceptor.cellular.CustomInCallService { *; }
+-keep class com.customcall.feature.interceptor.cellular.GsmCallStateReceiver { *; }
 -keep class com.customcall.feature.interceptor.ui.IncomingCallActivity { *; }
 
-# Keep Android Service, Activity, and BroadcastReceiver subclasses declared in manifest
 -keep public class * extends android.app.Activity
 -keep public class * extends android.app.Application
 -keep public class * extends android.app.Service
+-keep public class * extends android.content.BroadcastReceiver
 -keep public class * extends android.service.notification.NotificationListenerService
 -keep public class * extends android.telecom.CallScreeningService
 -keep public class * extends android.telecom.InCallService
 
 # ------------------------------------------------------------------------------
-# 2. Frozen Domain Models & Type-Safe Navigation (@Serializable)
+# 2. Frozen Domain Models, Enums & Type-Safe Navigation (@Serializable)
 # ------------------------------------------------------------------------------
--keepattributes *Annotation*, InnerClasses
+-keepattributes *Annotation*, InnerClasses, Signature, EnclosingMethod
 -dontnote kotlinx.serialization.AnnotationsKt
 
 -keepclassmembers class kotlinx.serialization.json.** {
@@ -33,6 +32,20 @@
 }
 -keepclasseswithmembers class kotlinx.serialization.json.** {
     kotlinx.serialization.KSerializer serializer(...);
+}
+
+# Keep @Serializable classes, Companion objects, generated $$serializer, and Enums
+-if @kotlinx.serialization.Serializable class **
+-keepclassmembers class <1> {
+    static <1>$Companion Companion;
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-if @kotlinx.serialization.Serializable class **
+-keep class <1>$$serializer { *; }
+
+-keepclassmembers enum com.customcall.core.model.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
 }
 
 -keep,includedescriptorclasses class com.customcall.core.model.**$$serializer { *; }
@@ -55,7 +68,7 @@
 # 3. Room Multiplatform & Bundled SQLite (:core:database)
 # ------------------------------------------------------------------------------
 -keep class com.customcall.core.database.AppDatabase { *; }
--keep class com.customcall.core.database.AppDatabase_Impl { *; }
+-keep class com.customcall.core.database.**_Impl { *; }
 -keep class * extends androidx.room.RoomDatabase
 -keep @androidx.room.Entity class *
 -keep @androidx.room.Dao class *

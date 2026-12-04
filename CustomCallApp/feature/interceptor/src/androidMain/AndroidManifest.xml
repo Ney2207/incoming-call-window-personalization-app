@@ -67,6 +67,15 @@
             </intent-filter>
         </service>
 
+        <!-- Manifest receiver waking the app on incoming GSM calls -->
+        <receiver
+            android:name="com.customcall.feature.interceptor.cellular.GsmCallStateReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.PHONE_STATE" />
+            </intent-filter>
+        </receiver>
+
     </application>
 
 </manifest>

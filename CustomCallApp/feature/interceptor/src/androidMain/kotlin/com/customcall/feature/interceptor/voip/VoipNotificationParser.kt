@@ -11,6 +11,7 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.service.notification.StatusBarNotification
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.customcall.core.model.CallSource
 import com.customcall.core.model.IncomingCallEvent
@@ -19,56 +20,47 @@ import com.customcall.feature.interceptor.action.AndroidCallNativeHandle
 import java.io.File
 import java.io.FileOutputStream
 
-/**
- * Result of parsing an incoming VoIP `CATEGORY_CALL` notification.
- */
 data class ParsedVoipNotification(
     val event: IncomingCallEvent,
     val nativeHandle: AndroidCallNativeHandle.VoipNotificationHandle,
     val notificationKey: String,
 )
 
-/**
- * Stateless parser converting Android [StatusBarNotification] payloads from VoIP apps
- * into domain [IncomingCallEvent] instances and captured [PendingIntent] actions.
- */
 class VoipNotificationParser(
     private val context: Context,
 ) {
 
-    /**
-     * Maps [packageName] to a supported [CallSource], or returns `null` if the package
-     * is not a tracked VoIP client.
-     */
     fun resolveCallSource(
         packageName: String,
         customVoipPackages: Set<String> = emptySet(),
     ): CallSource? = Companion.resolveCallSource(packageName, customVoipPackages)
 
-    /**
-     * Parses [sbn] if it represents a **ringing** incoming call notification.
-     *
-     * Ongoing/connected VoIP call notifications (which only expose a single "Hang up" action
-     * and lack an Answer action) are intentionally ignored so the incoming call UI does not
-     * re-trigger mid-call.
-     */
     fun parse(
         sbn: StatusBarNotification,
         source: CallSource,
     ): ParsedVoipNotification? {
         val notification = sbn.notification ?: return null
 
-        // Ignore group summary wrapper notifications
         if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) {
             return null
         }
 
-        if (!isCallNotification(notification)) {
+        val isCall = isCallNotification(notification)
+        val (answerIntent, declineIntent) = extractCallActions(notification)
+
+        Log.d(
+            TAG,
+            "pkg=${sbn.packageName} source=$source isCall=$isCall " +
+                "cat=${notification.category} channel=${if (Build.VERSION.SDK_INT >= 26) notification.channelId else "n/a"} " +
+                "hasFSI=${notification.fullScreenIntent != null} actions=${notification.actions?.size ?: 0} " +
+                "hasAnswer=${answerIntent != null} hasDecline=${declineIntent != null}",
+        )
+
+        if (!isCall) {
             return null
         }
 
-        val (answerIntent, declineIntent) = extractCallActions(notification)
-        // Must have an answer action to be an incoming ringing call (vs. an ongoing call)
+        // Ignore ongoing/connected call notifications (which only expose a single "Hang up" button)
         if (answerIntent == null) {
             return null
         }
@@ -120,6 +112,18 @@ class VoipNotificationParser(
                 return true
             }
         }
+        // WhatsApp / WhatsApp Business attach a fullScreenIntent or use call/voip channels
+        if (notification.fullScreenIntent != null) {
+            return true
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = notification.channelId?.lowercase().orEmpty()
+            if ((channel.contains("call") || channel.contains("voip")) &&
+                (notification.actions?.isNotEmpty() == true)
+            ) {
+                return true
+            }
+        }
         return false
     }
 
@@ -150,57 +154,74 @@ class VoipNotificationParser(
 
     @Suppress("DEPRECATION")
     private fun extractCallActions(notification: Notification): Pair<PendingIntent?, PendingIntent?> {
+        var answerIntent: PendingIntent? = null
+        var declineIntent: PendingIntent? = null
+
         // 1. Android 12+ Notification.CallStyle explicit extras
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val extras = notification.extras
-            val styleAnswer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            answerIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 extras?.getParcelable("android.answerIntent", PendingIntent::class.java)
             } else {
                 extras?.getParcelable("android.answerIntent")
             }
-            val styleDecline = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            declineIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 extras?.getParcelable("android.declineIntent", PendingIntent::class.java)
             } else {
                 extras?.getParcelable("android.declineIntent")
             }
-            if (styleAnswer != null || styleDecline != null) {
-                return styleAnswer to styleDecline
+            if (answerIntent != null) {
+                return answerIntent to declineIntent
             }
         }
 
-        // 2. Standard Notification.actions inspection (API 26–30 & custom VoIP layouts)
-        val actions = notification.actions ?: return null to null
-        if (actions.size < 2) {
-            // Single-button call notifications represent active calls ("Hang up"), not ringing calls
+        // 2. Standard Notification.actions inspection
+        val actions = notification.actions.orEmpty()
+        if (actions.size == 1) {
+            val singleTitle = actions[0].title?.toString()?.lowercase().orEmpty()
+            val isOngoingHangup = ONGOING_HANGUP_KEYWORDS.any { singleTitle.contains(it) }
+            if (isOngoingHangup) {
+                return null to null
+            }
+            if (ANSWER_KEYWORDS.any { singleTitle.contains(it) }) {
+                return actions[0].actionIntent to declineIntent
+            }
+            // If only decline was exposed in CallStyle/actions while fullScreenIntent exists, use contentIntent as answer fallback
+            if (notification.fullScreenIntent != null && notification.contentIntent != null) {
+                return notification.contentIntent to (declineIntent ?: actions[0].actionIntent)
+            }
             return null to null
         }
 
-        var answerIntent: PendingIntent? = null
-        var declineIntent: PendingIntent? = null
+        if (actions.size >= 2) {
+            for (action in actions) {
+                val title = action.title?.toString()?.lowercase().orEmpty()
+                val semantic = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    action.semanticAction
+                } else {
+                    NotificationCompat.Action.SEMANTIC_ACTION_NONE
+                }
 
-        for (action in actions) {
-            val title = action.title?.toString()?.lowercase().orEmpty()
-            val semantic = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                action.semanticAction
-            } else {
-                NotificationCompat.Action.SEMANTIC_ACTION_NONE
+                when {
+                    semantic == NotificationCompat.Action.SEMANTIC_ACTION_CALL ||
+                        ANSWER_KEYWORDS.any { title.contains(it) } -> {
+                        if (answerIntent == null) answerIntent = action.actionIntent
+                    }
+                    DECLINE_KEYWORDS.any { title.contains(it) } -> {
+                        if (declineIntent == null) declineIntent = action.actionIntent
+                    }
+                }
             }
 
-            when {
-                semantic == NotificationCompat.Action.SEMANTIC_ACTION_CALL ||
-                    ANSWER_KEYWORDS.any { title.contains(it) } -> {
-                    if (answerIntent == null) answerIntent = action.actionIntent
-                }
-                DECLINE_KEYWORDS.any { title.contains(it) } -> {
-                    if (declineIntent == null) declineIntent = action.actionIntent
-                }
+            // Positional fallback on Android VoIP notifications: [0] = Decline, [1] = Answer
+            if (answerIntent == null && declineIntent == null) {
+                declineIntent = actions[0].actionIntent
+                answerIntent = actions[1].actionIntent
+            } else if (answerIntent == null && notification.contentIntent != null) {
+                answerIntent = notification.contentIntent
             }
-        }
-
-        // Fallback positional convention on Android VoIP notifications: [0] = Decline, [1] = Answer
-        if (answerIntent == null && declineIntent == null && actions.size >= 2) {
-            declineIntent = actions[0].actionIntent
-            answerIntent = actions[1].actionIntent
+        } else if (declineIntent != null && notification.contentIntent != null) {
+            answerIntent = notification.contentIntent
         }
 
         return answerIntent to declineIntent
@@ -248,6 +269,8 @@ class VoipNotificationParser(
     }
 
     companion object {
+        private const val TAG = "CustomCallVoIP"
+
         const val PACKAGE_WHATSAPP = "com.whatsapp"
         const val PACKAGE_WHATSAPP_BUSINESS = "com.whatsapp.w4b"
         const val PACKAGE_TELEGRAM = "org.telegram.messenger"
@@ -257,17 +280,17 @@ class VoipNotificationParser(
         private const val AVATAR_CACHE_DIR = "call_avatars"
 
         private val ANSWER_KEYWORDS = listOf(
-            "answer", "accept", "join", "responder", "contestar", "aceptar", "atender",
+            "answer", "accept", "join", "video", "audio",
+            "responder", "contestar", "aceptar", "atender",
         )
         private val DECLINE_KEYWORDS = listOf(
             "decline", "reject", "dismiss", "hang up", "end",
             "rechazar", "colgar", "ignorar", "finalizar",
         )
+        private val ONGOING_HANGUP_KEYWORDS = listOf(
+            "hang up", "end call", "colgar", "finalizar",
+        )
 
-        /**
-         * Pure-JVM package-to-[CallSource] resolver exposed on the companion object so unit
-         * tests can verify package routing without instantiating an Android [Context].
-         */
         fun resolveCallSource(
             packageName: String,
             customVoipPackages: Set<String> = emptySet(),
